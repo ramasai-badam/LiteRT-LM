@@ -1,5 +1,6 @@
 #include "runtime/components/sampling_cpu_util.h"
 
+#include <cmath>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -100,31 +101,57 @@ TEST(SamplingCpuUtilTest, TopKTopPSampling_InvalidInputs) {
   const std::vector<float> probabilities = {0.0, 0.0, 0.3};
   absl::BitGen rng;
   // Negative k.
+  float perplexity = 0.0f;
   std::vector<float> sampled_scores;
   auto sampled_ids = TopKTopPSampling(
       absl::MakeConstSpan(probabilities), /*k=*/-1,
       /*p=*/0.5,
-      /*temperature=*/1.0, rng, /*batch_size=*/1, sampled_scores);
+      /*temperature=*/1.0, rng, /*batch_size=*/1, sampled_scores,
+      /*is_perplexity_computed=*/false, perplexity);
   EXPECT_FALSE(sampled_ids.ok());
   // Negative p.
   sampled_ids = TopKTopPSampling(absl::MakeConstSpan(probabilities),
                                  /*k=*/1,
                                  /*p=*/-0.5, /*temperature=*/1.0f, rng,
-                                 /*batch_size=*/1, sampled_scores);
+                                 /*batch_size=*/1, sampled_scores,
+                                 /*is_perplexity_computed=*/false, perplexity);
   EXPECT_FALSE(sampled_ids.ok());
+  EXPECT_THAT(perplexity, 0.0f);
 }
 
 TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize1) {
   const std::vector<float> probabilities = {0.0, 0.0, 0.3};
   absl::BitGen rng;
   std::vector<float> sampled_scores;
+  float perplexity = 0.0f;
   auto sampled_ids = TopKTopPSampling(
       absl::MakeConstSpan(probabilities), /*k=*/1,
       /*p=*/0.5,
-      /*temperature=*/1.0f, rng, /*batch_size=*/1, sampled_scores);
+      /*temperature=*/1.0f, rng, /*batch_size=*/1, sampled_scores,
+      /*is_perplexity_computed=*/false, perplexity);
   EXPECT_TRUE(sampled_ids.ok());
   EXPECT_THAT((*sampled_ids), ElementsAre(2));
   EXPECT_THAT(sampled_scores, ElementsAre(1.0));
+  EXPECT_NEAR(perplexity, 0.0f, 1e-6f);
+}
+
+TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize1_Perplexity) {
+  const std::vector<float> probabilities = {0.0, 0.0, 0.3};
+  absl::BitGen rng;
+  std::vector<float> sampled_scores;
+  float perplexity = 0.0f;
+  auto sampled_ids = TopKTopPSampling(
+      absl::MakeConstSpan(probabilities), /*k=*/1,
+      /*p=*/0.5,
+      /*temperature=*/1.0f, rng, /*batch_size=*/1, sampled_scores,
+      /*is_perplexity_computed=*/true, perplexity);
+  EXPECT_TRUE(sampled_ids.ok());
+  EXPECT_THAT((*sampled_ids), ElementsAre(2));
+  EXPECT_THAT(sampled_scores, ElementsAre(1.0));
+  // The probability of sampled token over the entire vocab is
+  // exp(-0.3)/(2+exp(-0.3))
+  EXPECT_NEAR(perplexity, -1 * std::log(exp(0.3f) / (2 + std::exp(0.3f))),
+              1e-6f);
 }
 
 TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize1_TopK) {
@@ -133,13 +160,16 @@ TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize1_TopK) {
   const std::vector<float> logits = {-1.0e7f, 1.0f, -1e3f};
   absl::BitGen rng;
   std::vector<float> sampled_scores;
+  float perplexity = 0.0f;
   auto sampled_ids = TopKTopPSampling(
       absl::MakeConstSpan(logits), /*k=*/3,
       /*p=*/1.0,
-      /*temperature=*/1.0f, rng, /*batch_size=*/1, sampled_scores);
+      /*temperature=*/1.0f, rng, /*batch_size=*/1, sampled_scores,
+      /*is_perplexity_computed=*/false, perplexity);
   EXPECT_TRUE(sampled_ids.ok());
   EXPECT_THAT((*sampled_ids), ElementsAre(1));
   EXPECT_THAT(sampled_scores, ElementsAre(1.0));
+  EXPECT_NEAR(perplexity, 0.0f, 1e-6f);
 }
 
 TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize2) {
@@ -148,12 +178,33 @@ TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize2) {
                                             0.0, 1.0, 0.0, 0.0};
   absl::BitGen rng;
   std::vector<float> sampled_scores;
+  float perplexity = 0.0f;
   auto sampled_ids = TopKTopPSampling(
       absl::MakeConstSpan(logits), /*k=*/2, /*p=*/0.5,
-      /*temperature=*/0.00001f, rng, /*batch_size=*/3, sampled_scores);
+      /*temperature=*/0.00001f, rng, /*batch_size=*/3, sampled_scores,
+      /*is_perplexity_computed=*/false, perplexity);
   EXPECT_TRUE(sampled_ids.ok());
   EXPECT_THAT((*sampled_ids), ElementsAre(2, 1, 0));
   EXPECT_THAT(sampled_scores, ElementsAre(1.0, 1.0, 1.0));
+  EXPECT_NEAR(perplexity, 0.0f, 1e-6f);
+}
+
+TEST(SamplingCpuUtilTest, TopKTopPSampling_BatchSize2_Perplexity) {
+  // Batch of 3, vocab size of 3. The sampled ids are 2, 1, 0.
+  const std::vector<float> logits = {0.0, 0.0, 1.0, 0.0, 1.0,
+                                     0.0, 0.9, 0.1, 0.0};
+  absl::BitGen rng;
+  std::vector<float> sampled_scores;
+  float perplexity = 0.0f;
+  auto sampled_ids = TopKTopPSampling(
+      absl::MakeConstSpan(logits), /*k=*/2, /*p=*/0.5,
+      /*temperature=*/0.00001f, rng, /*batch_size=*/3, sampled_scores,
+      /*is_perplexity_computed=*/true, perplexity);
+  EXPECT_TRUE(sampled_ids.ok());
+  EXPECT_THAT((*sampled_ids), ElementsAre(2, 1, 0));
+  // Low temperature will supress the 0.1 probability.
+  EXPECT_THAT(sampled_scores, ElementsAre(1.0, 1.0, 1.0));
+  EXPECT_NEAR(perplexity, 0.0f, 1e-6f);
 }
 
 }  // namespace

@@ -43,9 +43,13 @@ absl::StatusOr<std::vector<float>> Softmax(
 //     true probabilities as they are calculated based on the top-k logits
 //     which are not normalized across the entire vocab. When k == 1, the
 //     sampled_scores are always 1.0.
+//   - is_perplexity_computed: a boolean flag to indicate whether the perplexity
+//     is computed.
+//   - perplexity: this is an output parameter to store the perplexity.
 absl::StatusOr<std::vector<int>> TopKTopPSampling(
     absl::Span<const float> logits, int k, float p, float temperature,
-    absl::BitGen& rng, int batch_size, std::vector<float>& sampled_scores);
+    absl::BitGen& rng, int batch_size, std::vector<float>& sampled_scores,
+    bool is_perplexity_computed, float& perplexity);
 
 }  // namespace litert::lm
 
